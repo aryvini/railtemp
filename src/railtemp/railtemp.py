@@ -510,26 +510,47 @@ class CNU:
             pho = self.rail.material.density
             Cr = self.rail.material.specific_heat
             Vr = self.rail.volume
+            row = data.loc[i]
+            previous = data.at[i - 1, "Tr_simu"]
+            ambient = row["Tamb"]
+            Hconv = row["Hconv"]
+            dt = row["Delta_time"]
+            A = Af(solar_absort, row["As"], row["SR"])
 
-            def find_Trail_i(Tr_i):
-                row = data.loc[i]
+            trials = []
 
-                A = Af(solar_absort, row["As"], row["SR"])
-                C = Cf(row["Hconv"], Ac, Tr_i, row["Tamb"])
-                E = Ef(Ar, Tr_i, row["Tamb"], Er)
-                K = Kf(
-                    pho, Cr, (Tr_i - 273.15), Vr
-                )  # Cr equation is in Celsius, transformation is needed
-                fres = (1 / K) * (A - C - E)
+            def find_Trail_i(Tr_i, specific_heat=Cr):
+                C = Cf(Hconv, Ac, Tr_i, ambient)
+                E = Ef(Ar, Tr_i, ambient, Er)
+                celsius = Tr_i - 273.15
+                K = Kf(pho, specific_heat, celsius, Vr)
+                trials.append((celsius, K))
+                return previous + dt * (A - C - E) / K - Tr_i
 
-                return ((row["Delta_time"] * fres) + data.loc[i - 1]["Tr_simu"]) - Tr_i
-
-            # Minimize the function to find real Tr_simu
+            # Without radiation, convection balances the solar input at this temperature.
+            # Radiation pulls that equilibrium towards ambient. The implicit step lies
+            # between the previous temperature and the equilibrium, in Kelvin.
+            equilibrium = ambient + A / (Hconv * Ac)
+            lower = max(0.0, min(previous, ambient, equilibrium))
+            upper = max(previous, ambient, equilibrium)
 
             try:
-                data.loc[i, "Tr_simu"] = optimize.newton(
-                    func=find_Trail_i, x0=273, maxiter=30000, tol=1e-5, x1=400
-                )
+                temperature = optimize.brentq(find_Trail_i, lower, upper)
+                heat = Cr(temperature - 273.15)
+
+                # A custom callback can draw a different heat capacity on every call.
+                # Check the balance with the value that will actually be recorded.
+                def sampled_heat(_):
+                    return heat
+
+                if abs(find_Trail_i(temperature, sampled_heat)) > 1e-5:
+                    # A repeatable heat law can jump across zero without a root.
+                    # Only freeze the draw if the callback actually varies.
+                    if all(Kf(pho, Cr, t, Vr) == k for t, k in trials):
+                        raise RuntimeError("Heat balance changes sign without reaching zero")
+                    temperature = optimize.brentq(find_Trail_i, lower, upper, args=(sampled_heat,))
+
+                data.loc[i, "Tr_simu"] = temperature
                 # At this point, solution is found.
                 # Append the parameter values to the dataframe
                 data.loc[i, "solar_absort"] = solar_absort
@@ -538,13 +559,11 @@ class CNU:
                 data.loc[i, "material_emissivity"] = Er_material
                 data.loc[i, "ambient_emissivity"] = Er_ambient
                 data.loc[i, "density"] = pho
-                data.loc[i, "specific_heat"] = Cr(data.loc[i, "Tr_simu"] - 273.15)
+                data.loc[i, "specific_heat"] = heat
                 data.loc[i, "volume"] = Vr
 
-            except RuntimeError as e:
-                raise Exception(
-                    f"Not converged to a solution forTr_simu at index {i} with error: {e}"
-                )
+            except (ValueError, RuntimeError) as e:
+                raise RuntimeError(f"Could not solve Tr_simu at index {i}: {e}") from e
         # # reset parameter values
         # self.rail.reinit_parametervalues()
         # self.rail.material.reinit_parametervalues()
