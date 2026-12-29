@@ -104,11 +104,12 @@ class SimuRun:
             "mc_rail_ambient_emissivity": str(self.simulation_object.rail._ambient_emissivity),
         }
 
-        # deal with specific heat
-        if callable(self.simulation_object.rail.material.specific_heat):
-            pars["mc_material_specific_heat"] = str(
-                self.simulation_object.rail.material.specific_heat.__self__.__class__
-            )
+        # Report the parameter without drawing another value.
+        specific_heat = self.simulation_object.rail.material._specific_heat
+        if not callable(specific_heat):
+            pars["mc_material_specific_heat"] = str(specific_heat)
+        elif hasattr(specific_heat, "__self__"):
+            pars["mc_material_specific_heat"] = str(specific_heat.__self__.__class__)
         else:
             pars["mc_material_specific_heat"] = "custom function"
 
