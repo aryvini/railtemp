@@ -28,8 +28,9 @@ class RailMaterial:
         default=0.8 float64
     emissivity: emissivity of the rail material [#] (0 to 1), default=0.7,
         float64
-    specific_heat: function that defines the heat capacity of the material,
-        default=specific heat of steel defined by EN1993-1-2. Around 440
+    specific_heat: function of rail temperature in Celsius, or a parameter
+        sampled once per time step. Defaults to the specific heat of steel
+        defined by EN1993-1-2.
     """
 
     def __init__(
@@ -42,11 +43,19 @@ class RailMaterial:
         self._density = parameter_value_factory(density)
         self._solar_absort = parameter_value_factory(solar_absort)
         self._emissivity = parameter_value_factory(emissivity)
-        self.specific_heat = (
-            specific_heat
-            if callable(specific_heat)
-            else lambda _: parameter_value_factory(specific_heat).get_value()
-        )
+        self.specific_heat = specific_heat
+
+    @property
+    def specific_heat(self):
+        if callable(self._specific_heat):
+            return self._specific_heat
+        # Like density, draw a parameter once per time step, including for the result row.
+        value = self._specific_heat.get_value()
+        return lambda _: value
+
+    @specific_heat.setter
+    def specific_heat(self, value):
+        self._specific_heat = value if callable(value) else parameter_value_factory(value)
 
     @property
     def density(self) -> float:
@@ -73,7 +82,7 @@ class RailMaterial:
         """
         Reinitialize all paramater if they are type RandomParameterValue. Use method RandomParameterValue.reinit()
         """
-        for attr in ["_density", "_solar_absort", "_emissivity"]:
+        for attr in ["_density", "_solar_absort", "_emissivity", "_specific_heat"]:
             value = getattr(self, attr)
             if isinstance(value, RandomParameterValue):
                 value.reinit()
